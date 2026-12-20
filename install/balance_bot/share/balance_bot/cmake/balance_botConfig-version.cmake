@@ -1,1 +1,0 @@
-/home/nuaawzh/dev_ws/build/balance_bot/ament_cmake_core/balance_botConfig-version.cmake
