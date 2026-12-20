@@ -11,13 +11,23 @@
     <xacro:property name="wheel_radius" value="0.058" />
     <xacro:property name="wheel_thickness" value="0.04" />
 
-    <!-- 初始角度参数 -->
-    <!-- 髋关节高度 0.176 => Hip: -1.55 rad, Knee: 2.48 rad -->
-    <xacro:property name="initial_hip_angle" value="-1.55" />
-    <xacro:property name="initial_knee_angle" value="2.48" />
-
     <!-- 镜像因子 -->
     <xacro:property name="mirror_factor" value="${-1 if mirror else 1}" />
+
+    <!-- 初始姿态：虚拟腿垂直，长度 = 控制器的 target_height -->
+    <xacro:property name="virtual_leg_target_length" value="0.176" />
+    <xacro:property name="initial_knee_angle" value="${acos((virtual_leg_target_length**2 - thigh_length**2 - shank_length**2) / (2 * thigh_length * shank_length))}" />
+    <xacro:property name="initial_hip_angle" value="${-atan2(shank_length * sin(initial_knee_angle), thigh_length + shank_length * cos(initial_knee_angle))}" />
+
+    <!-- 物理关节范围，q_phys = initial_angle + mirror_factor * q_joint -->
+    <xacro:property name="hip_phys_min" value="-2.6" />
+    <xacro:property name="hip_phys_max" value="-0.5" />
+    <xacro:property name="knee_phys_min" value="0.5" />
+    <xacro:property name="knee_phys_max" value="3.0" />
+    <xacro:property name="hip_lower" value="${mirror_factor * ((hip_phys_min if mirror_factor > 0 else hip_phys_max) - initial_hip_angle)}" />
+    <xacro:property name="hip_upper" value="${mirror_factor * ((hip_phys_max if mirror_factor > 0 else hip_phys_min) - initial_hip_angle)}" />
+    <xacro:property name="knee_lower" value="${mirror_factor * ((knee_phys_min if mirror_factor > 0 else knee_phys_max) - initial_knee_angle)}" />
+    <xacro:property name="knee_upper" value="${mirror_factor * ((knee_phys_max if mirror_factor > 0 else knee_phys_min) - initial_knee_angle)}" />
 
     <!-- ========== 大腿 (Thigh) ========== -->
     <link name="${prefix}_thigh">
@@ -47,16 +57,9 @@
     <joint name="${prefix}_hip_joint" type="revolute">
       <parent link="${parent}"/>
       <child link="${prefix}_thigh"/>
-      <origin xyz="${x} ${y} ${z}" rpy="0 0 0"/>
-      <axis xyz="0 1 0"/>
-      <limit lower="-3.0" upper="1.0" effort="30.0" velocity="10.0"/>
-      <!-- 设置初始位置 -->
-      <xacro:if value="${mirror}">
-        <origin rpy="0 ${initial_hip_angle} 0" xyz="${x} ${y} ${z}"/>
-      </xacro:if>
-      <xacro:unless value="${mirror}">
-        <origin rpy="0 ${initial_hip_angle} 0" xyz="${x} ${y} ${z}"/>
-      </xacro:unless>
+      <origin rpy="0 ${initial_hip_angle} 0" xyz="${x} ${y} ${z}"/>
+      <axis xyz="0 ${mirror_factor} 0"/>
+      <limit lower="${hip_lower}" upper="${hip_upper}" effort="30.0" velocity="10.0"/>
     </joint>
 
     <!-- ========== 小腿 (Shank) ========== -->
@@ -87,16 +90,9 @@
     <joint name="${prefix}_knee_joint" type="revolute">
       <parent link="${prefix}_thigh"/>
       <child link="${prefix}_shank"/>
-      <origin xyz="0 0 ${-thigh_length}" rpy="0 0 0"/>
-      <axis xyz="0 1 0"/>
-      <limit lower="0.0" upper="3.0" effort="25.0" velocity="10.0"/>
-      <!-- 设置初始位置 -->
-      <xacro:if value="${mirror}">
-        <origin rpy="0 ${initial_knee_angle} 0" xyz="0 0 ${-thigh_length}"/>
-      </xacro:if>
-      <xacro:unless value="${mirror}">
-        <origin rpy="0 ${initial_knee_angle} 0" xyz="0 0 ${-thigh_length}"/>
-      </xacro:unless>
+      <origin rpy="0 ${initial_knee_angle} 0" xyz="0 0 ${-thigh_length}"/>
+      <axis xyz="0 ${mirror_factor} 0"/>
+      <limit lower="${knee_lower}" upper="${knee_upper}" effort="50.0" velocity="10.0"/>
     </joint>
 
     <!-- ========== 轮子 (Wheel) ========== -->
@@ -128,7 +124,7 @@
       <parent link="${prefix}_shank"/>
       <child link="${prefix}_wheel"/>
       <origin xyz="0 0 ${-shank_length}" rpy="0 0 0"/>
-      <axis xyz="0 1 0"/>
+      <axis xyz="0 ${mirror_factor} 0"/>
     </joint>
 
     <!-- ========== 传输定义 ========== -->

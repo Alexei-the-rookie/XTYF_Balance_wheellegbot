@@ -73,8 +73,8 @@
     </joint>
     <joint name="left_knee_joint">
       <command_interface name="effort">
-        <param name="min">-25</param>
-        <param name="max">25</param>
+        <param name="min">-50</param>
+        <param name="max">50</param>
       </command_interface>
       <state_interface name="position"/>
       <state_interface name="velocity"/>
@@ -101,8 +101,8 @@
     </joint>
     <joint name="right_knee_joint">
       <command_interface name="effort">
-        <param name="min">-25</param>
-        <param name="max">25</param>
+        <param name="min">-50</param>
+        <param name="max">50</param>
       </command_interface>
       <state_interface name="position"/>
       <state_interface name="velocity"/>

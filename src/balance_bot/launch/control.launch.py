@@ -23,7 +23,7 @@ def generate_launch_description():
                 'gz_sim.launch.py'
             ])
         ]),
-        launch_arguments={'gz_args': '-r empty.sdf'}.items()
+        launch_arguments={'gz_args': 'empty.sdf'}.items()
     )
 
     robot_state_publisher = Node(
@@ -35,11 +35,6 @@ def generate_launch_description():
         }]
     )
 
-    joint_state_publisher = Node(
-        package='joint_state_publisher',
-        executable='joint_state_publisher',
-        parameters=[{'use_sim_time': True}]
-    )
 
     spawn_entity = Node(
         package='ros_gz_sim',
@@ -47,7 +42,7 @@ def generate_launch_description():
         arguments=[
             '-name', 'wheel_leg_robot',
             '-topic', 'robot_description',
-            '-x', '0.0', '-y', '0.0', '-z', '0.5'
+            '-x', '0.0', '-y', '0.0', '-z', '0.234'
         ]
     )
 
@@ -67,10 +62,8 @@ def generate_launch_description():
     from launch.actions import RegisterEventHandler
     from launch.event_handlers import OnProcessExit
 
-    # Filter out joint_state_broadcaster from controllers list to start it first
-    # (Actually it's fine to start with others, but let's keep logic simple)
-
     controllers = [
+        'joint_state_broadcaster',
         'left_hip_joint_controller',
         'left_knee_joint_controller',
         'left_wheel_joint_controller',
@@ -79,37 +72,35 @@ def generate_launch_description():
         'right_wheel_joint_controller'
     ]
 
-    # Create the list of spawn actions
-    spawn_controllers = []
-
-    # Broadcast joint states
-    spawn_controllers.append(
-        Node(
-            package='controller_manager',
-            executable='spawner',
-            arguments=['joint_state_broadcaster'],
-            parameters=[{'use_sim_time': True}],
-            output='screen'
-        )
+    # Gazebo 以暂停状态启动：先加载并配置控制器，避免机器人在控制上线前倒下
+    configure_controllers = Node(
+        package='controller_manager',
+        executable='spawner',
+        arguments=['--inactive'] + controllers,
+        parameters=[{'use_sim_time': True}],
+        output='screen'
     )
 
-    # Spawn other controllers
-    for controller in controllers:
-        spawn_controllers.append(
-            Node(
-                package='controller_manager',
-                executable='spawner',
-                arguments=[controller],
-                parameters=[{'use_sim_time': True}],
-                output='screen'
-            )
-        )
+    # 发出激活请求后再解除 Gazebo 暂停，保证控制循环接手时机器人姿态未变
+    startup_activator = Node(
+        package='balance_bot',
+        executable='startup_activator.py',
+        output='screen',
+        parameters=[{'controllers': controllers}]
+    )
 
     # Delay start of controllers until "create" (spawn_entity) finishes
     delay_controllers_after_spawn = RegisterEventHandler(
         event_handler=OnProcessExit(
             target_action=spawn_entity,
-            on_exit=spawn_controllers
+            on_exit=[configure_controllers]
+        )
+    )
+
+    activate_controllers_after_configure = RegisterEventHandler(
+        event_handler=OnProcessExit(
+            target_action=configure_controllers,
+            on_exit=[startup_activator]
         )
     )
 
@@ -133,10 +124,10 @@ def generate_launch_description():
     return LaunchDescription([
         gazebo_launch,
         robot_state_publisher,
-        joint_state_publisher,
         spawn_entity,
         bridge,
         delay_controllers_after_spawn,
+        activate_controllers_after_configure,
         lqr_controller,
         teleop_twist_keyboard,
     ])
