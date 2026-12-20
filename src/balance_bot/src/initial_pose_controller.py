@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Float64, Float64MultiArray
@@ -13,7 +13,7 @@ class PureLQRController(Node):
     def __init__(self):
         super().__init__('pure_lqr_controller')
 
-        # 状态变量 (10维状态向量)
+        # 状态变量 (左右虚拟腿、轮子、机体姿态)
         self.theta_bl = 0.0          # 左侧虚拟腿角 (腿向量与机体垂直轴夹角)
         self.dtheta_bl = 0.0         # 左侧虚拟腿角速度
         self.theta_br = 0.0          # 右侧虚拟腿角
@@ -46,67 +46,42 @@ class PureLQRController(Node):
         self.acc_y = 0.0
         self.acc_z = 0.0
 
-        # 参考状态
-        # 目标状态描述：全机器人重心位于两轮水平连线上（即水平投影重合，处于平衡位置），
-        # 且除了轮子没有其他部位触地，机器人机体俯仰保持水平。
-        # 对应状态向量为全零向量。
+        # 参考状态在 init_lqr 中根据重力平衡条件确定：
+        # L_ref = target_height，theta_ref 使机体水平时 G_phi = 0，
+        # 轮子位置/速度参考均为 0，机体俯仰参考为 0。
 
-        # [0-3] 虚拟腿角度 theta_bl/br:
-        # 定义为虚拟腿向量(髋->轮)在机体坐标系下与垂直轴(Z)的夹角。
-        # 当机体水平(Pitch=0)且重心平衡(腿垂直)时，该角度为 0。
-        # 注意：这**不是**物理髋关节角度(q_hip)。物理关节是弯曲的(-1.55rad)，但等效虚拟腿是垂直的。
-        self.theta_bl_ref = 0.0
-        self.dtheta_bl_ref = 0.0
-        self.theta_br_ref = 0.0
-        self.dtheta_br_ref = 0.0
-
-        # [4-7] 轮子角度 theta_wl/wr:
-        # 定义为轮子电机的累计转角(位置)。
-        # 设为 0 表示期望机器人保持在原地(里程计原点)。
-        self.theta_wl_ref = 0.0
-        self.dtheta_wl_ref = 0.0
-        self.theta_wr_ref = 0.0
-        self.dtheta_wr_ref = 0.0
-
-        # [8-9] 机体俯仰 theta_b:
-        # 定义为机体相对于世界坐标系水平面的夹角。
-        # 设为 0 表示期望机体保持水平。
-        self.theta_b_ref = 0.0
-        self.dtheta_b_ref = 0.0
-
-        # LQR控制输入 (4维控制向量)
-        self.T_lw_l = 0.0    # 左轮力矩 [Nm]
-        self.T_lw_r = 0.0    # 右轮力矩 [
-        self.T_bl_l = 0.0    # 左腿髋关节力矩 [Nm]
-        self.T_bl_r = 0.0    # 右腿髋关节力矩 [Nm]
-
-        # LQR参数
+        # LQR参数（对称虚拟腿倒立摆模型：8 状态、3 输入）
         self.A = None  # 系统矩阵 (8x8)
-        self.B = None  # 控制矩阵 (8x4)
+        self.B = None  # 控制矩阵 (8x3)
         self.Q = None  # 状态权重矩阵 (8x8)
-        self.R = None  # 控制权重矩阵 (4x4)
-        self.K = None  # LQR增益矩阵 (4x8)
+        self.R = None  # 控制权重矩阵 (3x3)
+        self.K = None  # LQR增益矩阵 (3x8)
 
         # 系统物理参数 (System parameters updated)
         self.m_b = 15.0               # 机体质量 [kg]
         self.g = 9.81                 # 重力加速度 [m/s²]
         self.R_w = 0.058              # 轮子半径 [m]
         self.I_b = 0.1125             # 机体对质心俯仰转动惯量 [kg·m²]
-        self.I_b_yaw = 0.05           # 机体偏航转动惯量 [kg·m²]
         self.I_w = 0.001              # 轮子转动惯量 [kg·m²]
-        self.I_l = 0.018              # 腿转动惯量 [kg·m²]
 
-        # 腿部参数
+        # 腿部参数（两段腿由虚拟腿坐标 L、theta 反算关节角）
         self.l_thigh = 0.230          # 大腿长 [m]
         self.l_shank = 0.287          # 小腿长 [m]
-        self.l_com_to_hip = 0.087     # 腿部质心距机体(髋) [m]
-        self.l_com_to_wheel = 0.172   # 腿部质心距轮轴 [m]
+        self.m_thigh = 1.02           # 大腿质量 [kg]
+        self.m_shank = 1.027          # 小腿质量 [kg]
+        self.l_thigh_com = 0.115      # 大腿质心到髋关节 [m]
+        self.l_shank_com = 0.1435     # 小腿质心到膝关节 [m]
+        self.I_thigh = 0.009          # 大腿绕质心 Y 轴惯量 [kg·m²]
+        self.I_shank = 0.009          # 小腿绕质心 Y 轴惯量 [kg·m²]
+        self.body_com_height = 0.05   # 机体质心在髋关节上方的高度 [m]
 
         # 虚拟腿相关
-        # 髋关节距轮子轴高度 0.176 (与论文线性化模型对应的标称腿长)
-        # 虚拟腿长度
-        self.target_height = 0.176
+        self.target_height = 0.176    # 标称虚拟腿长 [m]
         self.half_wheel_track = 0.175 # 二分之一轮距 [m]
+        self.m_w = 0.982              # 轮子质量 [kg]
+
+        self.L_ref = self.target_height
+        self.theta_ref = 0.0          # 在 init_lqr 中由重力平衡条件求解
 
         # 初始折叠姿态（与 URDF xacro 中的初始关节角一致）：
         # 虚拟腿垂直，且长度等于 target_height
@@ -116,9 +91,6 @@ class PureLQRController(Node):
         self.initial_hip_angle = -math.atan2(
             self.l_shank * math.sin(self.initial_knee_angle),
             self.l_thigh + self.l_shank * math.cos(self.initial_knee_angle))
-
-        self.m_w = 0.982              # 轮子质量 [kg]
-        self.m_l = 2.047              # 腿部质量 [kg]
 
         # Initialize joint variables (q=0 对应 URDF 中的初始折叠姿态)
         self.theta_bl_joint_pos = self.initial_hip_angle
@@ -135,7 +107,7 @@ class PureLQRController(Node):
         self.max_wheel_velocity = 25.0   # 最大轮子速度 [rad/s]
         self.max_wheel_torque = 15.0     # 轮子力矩 [Nm]
         self.max_hip_torque = 30.0       # 髋关节力矩 [Nm]
-        self.max_knee_torque = 25.0      # 膝关节力矩 [Nm]
+        self.max_knee_torque = 50.0      # 膝关节力矩 [Nm]
 
         # 初始化LQR
         self.init_lqr()
@@ -189,7 +161,7 @@ class PureLQRController(Node):
         self.initial_check_time = self.get_clock().now()
 
         self.log_counter = 0
-        self.debug_u = np.zeros(4)
+        self.debug_u = np.zeros(3)
         self.debug_F_l = 0.0
         self.debug_F_r = 0.0
 
@@ -299,125 +271,182 @@ class PureLQRController(Node):
             self.get_logger().error(f"Joint State Parse Error: {e}")
 
     def init_lqr(self):
-        """初始化LQR控制器参数"""
-        # 状态向量 x (10维):
-        # [0] theta_bl      (左虚拟腿角)
-        # [1] dtheta_bl     (左虚拟腿角速度)
-        # [2] theta_br      (右虚拟腿角)
-        # [3] dtheta_br     (右虚拟腿角速度)
-        # [4] theta_wl      (左轮角度)
-        # [5] dtheta_wl     (左轮角速度)
-        # [6] theta_wr      (右轮角度)
-        # [7] dtheta_wr     (右轮角速度)
-        # [8] theta_b       (机体俯仰角)
-        # [9] dtheta_b      (机体俯仰角速度)
-
-        # 控制向量 u (4维):
-        # [0] T_lw_l        (左轮力矩)
-        # [1] T_lw_r        (右轮力矩)
-        # [2] T_bl_l        (左腿虚拟转动力矩)
-        # [3] T_bl_r        (右腿虚拟转动力矩)
-
-        # 1. 状态权重矩阵 Q (10x10)
-        q_diag = [
-            1, 0.1,     # 左腿虚拟角 (降低权重，避免这里过度反应)
-            1, 0.1,     # 右腿虚拟角
-            0.1, 0.01,    # 左轮位置 (不太关心绝对位移)
-            0.1, 0.01,    # 右轮位置
-            10.0, 1.0     # 机体俯仰 (平衡最重要, 相对提高)
-        ]
-        self.Q = np.diag(q_diag)
-
-        # 2. 控制权重矩阵 R (4x4)
-        self.R = np.diag([
-            1.0, 1.0,   # 轮子力矩 (加大惩罚，省电/防止饱和)
-            10.0, 10.0    # 虚拟腿转动力矩
-        ])
-
-        # 3. 构建系统矩阵 A (10x10)
-        self.A = self.build_system_matrix()
-
-        # 4. 构建控制矩阵 B (10x4)
-        self.B = self.build_control_matrix()
-
-        # 5. 求解连续时间代数Riccati方程
+        """初始化虚拟腿倒立摆的对称 LQR 控制器"""
+        # 参考平衡点：机体水平(phi=0)，虚拟腿倾斜到重力自平衡角度 theta_ref
+        self.theta_ref = self._find_theta_ref()
+        q_ref = [self.L_ref, self.theta_ref, 0.0, 0.0]
+        self.A, self.B, G_ref = self._build_full_linear_model(q_ref)
+        # 广义力 Q = [2F, 2Tv, 2Tw, 0]，用前馈抵消常值重力项
+        self.u_ff = np.array([0.5 * G_ref[0], 0.5 * G_ref[1], 0.0])
+        # 状态 = [L误差, Ldot, theta误差, dtheta, theta_w, dtheta_w, phi, dphi]
+        # 权重取得较温和，保证 100 Hz 控制周期和 1~2 步延迟下仍稳定
+        self.Q = np.diag([100.0, 10.0, 2.5, 0.25, 0.025, 0.01, 5.0, 0.5])
+        self.R = np.diag([0.01, 10.0, 1.0])
         try:
             P = solve_continuous_are(self.A, self.B, self.Q, self.R)
             self.K = np.linalg.inv(self.R) @ self.B.T @ P
             self.get_logger().info("LQR增益矩阵计算成功")
-            self.get_logger().info(f"K矩阵维度: {self.K.shape} (应为 4x10)")
+            self.get_logger().info(f"K矩阵维度: {self.K.shape} (应为 3x8)")
+            self.get_logger().info(
+                f"平衡参考: L_ref={self.L_ref:.3f} m, theta_ref={self.theta_ref:.4f} rad, "
+                f"u_ff=[F={self.u_ff[0]:.2f} N, Tv={self.u_ff[1]:.2f} Nm]")
             self.validate_lqr()
         except Exception as e:
             self.get_logger().error(f"LQR增益计算失败: {e}")
             self.K = None
 
+    def _virtual_leg_joint_angles(self, L, theta):
+        """由虚拟腿长 L 和相对机体倾角 theta 反算物理关节角 (q1, q2)。"""
+        c = (L * L - self.l_thigh ** 2 - self.l_shank ** 2) / (
+            2.0 * self.l_thigh * self.l_shank)
+        c = max(-1.0, min(1.0, c))
+        q2 = math.acos(c)
+        alpha = math.atan2(self.l_shank * math.sin(q2),
+                           self.l_thigh + self.l_shank * math.cos(q2))
+        q1 = theta - alpha
+        beta = q2 - alpha
+        return q1, q2, beta
 
-    def build_system_matrix(self):
-        """构建系统矩阵 A (10x10) - 基于参数的动态计算"""
-        A = np.zeros((10, 10))
+    def _bodies_state(self, q):
+        """返回各刚体在 [L, theta, theta_w, phi] 下的质心位置与绝对转角。"""
+        L, th, thw, ph = q
+        q1, q2, beta = self._virtual_leg_joint_angles(L, th)
+        chi = ph + th + beta + thw
+        x_w = self.R_w * chi
+        z_w = self.R_w
+        x_h = x_w + L * math.sin(ph + th)
+        z_h = self.R_w + L * math.cos(ph + th)
+        x_b = x_h + self.body_com_height * math.sin(ph)
+        z_b = z_h + self.body_com_height * math.cos(ph)
+        a_t = ph + q1
+        x_t = x_h - self.l_thigh_com * math.sin(a_t)
+        z_t = z_h - self.l_thigh_com * math.cos(a_t)
+        x_k = x_h - self.l_thigh * math.sin(a_t)
+        z_k = z_h - self.l_thigh * math.cos(a_t)
+        a_s = ph + q1 + q2
+        x_s = x_k - self.l_shank_com * math.sin(a_s)
+        z_s = z_k - self.l_shank_com * math.cos(a_s)
+        return {
+            'body': (x_b, z_b, ph),
+            'thigh': (x_t, z_t, a_t),
+            'shank': (x_s, z_s, a_s),
+            'wheel': (x_w, z_w, chi),
+        }
 
-        # --- 状态定义回顾 ---
-        # 0: th_bl, 1: dth_bl (左腿)
-        # 2: th_br, 3: dth_br (右腿)
-        # 4: th_wl, 5: dth_wl (左轮)
-        # 6: th_wr, 7: dth_wr (右轮)
-        # 8: th_b,  9: dth_b  (机体)
+    def _potential(self, q):
+        b = self._bodies_state(q)
+        z_b = b['body'][1]
+        z_t = b['thigh'][1]
+        z_s = b['shank'][1]
+        z_w = b['wheel'][1]
+        return self.g * (self.m_b * z_b
+                         + 2.0 * self.m_thigh * z_t
+                         + 2.0 * self.m_shank * z_s
+                         + 2.0 * self.m_w * z_w)
 
-        # 运动学关系: d(pos) = vel
-        A[0, 1] = 1.0
-        A[2, 3] = 1.0
-        A[4, 5] = 1.0
-        A[6, 7] = 1.0
-        A[8, 9] = 1.0
+    def _gravity_vector(self, q):
+        """∂V/∂q，q = [L, theta, theta_w, phi]"""
+        q = np.asarray(q, dtype=float)
+        G = np.zeros(4)
+        eps = 1e-6
+        for i in range(4):
+            dq = np.zeros(4)
+            dq[i] = eps
+            G[i] = (self._potential(q + dq) - self._potential(q - dq)) / (2.0 * eps)
+        return G
 
-        A[1, 0] = 374.23
-        A[1, 2] = -43.45
-        A[3, 0] = -43.45
-        A[3, 2] = 374.23
-        A[5, 0] = -904.77
-        A[5, 2] = 23.86
-        A[7, 0] = 23.86
-        A[7, 2] = -904.77
-        A[9, 0] = -23.65
-        A[9, 2] = -23.65
-        A[9, 8] = 65.33
+    def _find_theta_ref(self):
+        """求机体水平时使广义重力力矩 G_phi 为零的虚拟腿倾角 theta_ref。"""
+        def g_phi(theta):
+            return self._gravity_vector([self.L_ref, theta, 0.0, 0.0])[3]
 
-        return A
+        lo, hi = -0.6, 0.2
+        flo, fhi = g_phi(lo), g_phi(hi)
+        if flo * fhi > 0.0:
+            self.get_logger().warn("未找到 theta_ref 的根，回退为 0")
+            return 0.0
+        for _ in range(50):
+            mid = 0.5 * (lo + hi)
+            fm = g_phi(mid)
+            if flo * fm <= 0.0:
+                hi = mid
+            else:
+                lo = mid
+                flo = fm
+        return 0.5 * (lo + hi)
 
-    def build_control_matrix(self):
-        """构建控制矩阵 B (10x4) - 基于参数的动态计算"""
-        # U = [T_bl_l, T_bl_r, T_lw_l, T_lw_r]
-        B = np.zeros((10, 4))
+    def _build_full_linear_model(self, q_ref):
+        """在 q_ref 处线性化 4 自由度虚拟腿倒立摆模型。
 
-        B[1, 0] = 22.83
-        B[1, 1] = -2.65
-        B[1, 2] = 178.30
-        B[1, 3] = -83.92
-        B[3, 0] = -2.65
-        B[3, 1] = 22.83
-        B[3, 2] = -83.92
-        B[3, 3] = 178.30
-        B[5, 0] = -55.21
-        B[5, 1] = 1.46
-        B[5, 2] = -270.00
-        B[5, 3] = 46.09
-        B[7, 0] = 1.46
-        B[7, 1] = -55.21
-        B[7, 2] = 46.09
-        B[7, 3] = -270.00
-        # 修正 B 矩阵第9行符号 (机体俯仰角加速度)
-        # 物理分析: 轮子向前加速(Torque > 0) -> 地面给轮子向前摩擦力 -> 轮子给机体反作用力矩
-        # 机体受到的反作用力矩方向与轮子力矩相反 -> 机体向后仰 (Pitch Acceleration < 0)
-        # 之前设为正值会导致正反馈炸机。必须为负。
-        B[9, 0] = -10.33  # 腿部力矩对Pitch的影响也需核对，通常Leg Force Extension (Pushing down) doesn't cause much pitch,
-                          # but Hip Torque (swinging leg) does.
-                          # Left hip torque > 0 (Swing leg forward) -> Body pitch back (< 0).
-                          # So these should likely be negative too.
-        B[9, 1] = -10.33
-        B[9, 2] = -12.06  # Wheel Torque > 0 (Fwd) -> Body Pitch Accel < 0 (Back)
-        B[9, 3] = -12.06
+        广义坐标 q = [L, theta, theta_w, phi]
+        输入 u = [F(每条腿), Tv(每条腿), Tw(每个轮子)]
+        状态顺序 s = [L, Ldot, theta, dtheta, theta_w, dtheta_w, phi, phi_dot]
+        """
+        q_ref = np.asarray(q_ref, dtype=float)
+        eps = 1e-6
 
-        return B
+        def deriv(fun, q):
+            out = np.zeros(4)
+            for i in range(4):
+                dq = np.zeros(4)
+                dq[i] = eps
+                out[i] = (fun(q + dq) - fun(q - dq)) / (2.0 * eps)
+            return out
+
+        mass = {'body': self.m_b, 'thigh': self.m_thigh,
+                'shank': self.m_shank, 'wheel': self.m_w}
+        inertia = {'body': self.I_b, 'thigh': self.I_thigh,
+                   'shank': self.I_shank, 'wheel': self.I_w}
+        count = {'body': 1, 'thigh': 2, 'shank': 2, 'wheel': 2}
+
+        M = np.zeros((4, 4))
+        for name in mass:
+            def get_x(q, nm=name):
+                return self._bodies_state(q)[nm][0]
+
+            def get_z(q, nm=name):
+                return self._bodies_state(q)[nm][1]
+
+            def get_a(q, nm=name):
+                return self._bodies_state(q)[nm][2]
+
+            Jx = deriv(get_x, q_ref)
+            Jz = deriv(get_z, q_ref)
+            E = deriv(get_a, q_ref)
+            w = count[name]
+            M += w * (mass[name] * (np.outer(Jx, Jx) + np.outer(Jz, Jz))
+                      + inertia[name] * np.outer(E, E))
+
+        G = self._gravity_vector(q_ref)
+        Kg = np.zeros((4, 4))
+        for j in range(4):
+            dq = np.zeros(4)
+            dq[j] = eps
+            Kg[:, j] = (self._gravity_vector(q_ref + dq)
+                        - self._gravity_vector(q_ref - dq)) / (2.0 * eps)
+
+        Bq = np.zeros((4, 3))
+        Bq[0, 0] = 2.0   # 两条腿的虚拟腿力
+        Bq[1, 1] = 2.0   # 两条腿的虚拟腿力矩
+        Bq[2, 2] = 2.0   # 两个轮子的力矩
+
+        M_inv = np.linalg.inv(M)
+        Aq = -M_inv @ Kg
+        Bq_dyn = M_inv @ Bq
+
+        A = np.zeros((8, 8))
+        B = np.zeros((8, 3))
+        pos_idx = [0, 2, 4, 6]
+        vel_idx = [1, 3, 5, 7]
+        for i in range(4):
+            A[pos_idx[i], vel_idx[i]] = 1.0
+            for j in range(4):
+                A[vel_idx[i], pos_idx[j]] = Aq[i, j]
+            B[vel_idx[i], :] = Bq_dyn[i, :]
+
+        self.M_linear = M
+        self.Kg_linear = Kg
+        return A, B, G
 
     def imu_callback(self, msg):
         """处理IMU数据"""
@@ -464,37 +493,23 @@ class PureLQRController(Node):
         #    self.get_logger().info(f"IMU Parsing -> Pitch: {self.theta_b:.3f}, PitchRate: {self.dtheta_b:.3f}")
 
     def get_state_vector(self):
-        """获取当前状态向量 (10维)"""
-        # 计算虚拟腿部状态
+        """获取相对平衡点的 8 维 LQR 误差状态"""
         self.update_virtual_leg_states()
-
+        L = 0.5 * (self.L_virtual_l + self.L_virtual_r)
+        L_dot = 0.5 * (self.DL_virtual_l + self.DL_virtual_r)
+        theta_leg = 0.5 * (self.theta_bl + self.theta_br)
+        dtheta_leg = 0.5 * (self.dtheta_bl + self.dtheta_br)
+        theta_w = 0.5 * (self.theta_wl + self.theta_wr)
+        dtheta_w = 0.5 * (self.dtheta_wl + self.dtheta_wr)
         return np.array([
-            self.theta_bl,      # [0] 左虚拟腿角
-            self.dtheta_bl,     # [1] 左虚拟腿角速度
-            self.theta_br,      # [2] 右虚拟腿角
-            self.dtheta_br,     # [3] 右虚拟腿角速度
-            # 论文模型中的轮子转角/角速度正方向与 URDF +Y 轴正方向相反
-            -self.theta_wl,     # [4] 左轮角度
-            -self.dtheta_wl,    # [5] 左轮角速度
-            -self.theta_wr,     # [6] 右轮角度
-            -self.dtheta_wr,    # [7] 右轮角速度
-            self.theta_b,       # [8] 机体俯仰角 (theta_b)
-            self.dtheta_b       # [9] 机体俯仰角速度
-        ])
-
-    def get_ref_state_vector(self):
-        """获取参考状态向量 (10维)"""
-        return np.array([
-            self.theta_bl_ref,
-            self.dtheta_bl_ref,
-            self.theta_br_ref,
-            self.dtheta_br_ref,
-            self.theta_wl_ref,
-            self.dtheta_wl_ref,
-            self.theta_wr_ref,
-            self.dtheta_wr_ref,
-            self.theta_b_ref,
-            self.dtheta_b_ref
+            L - self.L_ref,
+            L_dot,
+            theta_leg - self.theta_ref,
+            dtheta_leg,
+            theta_w,
+            dtheta_w,
+            self.theta_b,
+            self.dtheta_b
         ])
 
     def update_virtual_leg_states(self):
@@ -576,128 +591,48 @@ class PureLQRController(Node):
             [dthdq1, dthdq2]
         ])
 
-    def lqr_control(self, state):
-        """纯LQR控制计算 + 虚拟力转换"""
+    def lqr_control(self, state_error):
+        """LQR 计算 + 虚拟腿力/力矩分配"""
         if self.K is not None:
-            # 计算状态误差
-            ref_state = self.get_ref_state_vector()
-            state_error = state - ref_state
-
-            # u = -K * error (4x1)
-            u = -self.K @ state_error
+            u = self.u_ff - self.K @ state_error
             self.debug_u = u
-
-            T_wheel_l = u[2]
-            T_wheel_r = u[3]
-            T_virtual_rot_l = u[0]
-            T_virtual_rot_r = u[1]
-
-            # --- 高度控制 (独立于LQR) ---
-            # 施加沿虚拟腿方向的力 F
-            # 目标高度 (根据题目要求)
-            L_ref = self.target_height
-
-            # 高度控制 + 重力补偿
-            kp_h = 1000.0  # Reduced high gain for safety
-            kd_h = 50.0    # Reduced damping
-
-            # --- Roll 轴平衡控制 (新增) ---
-            # 如果机体 Roll > 0 (左倾/左低右高)，需要左腿多推，右腿少推
-            # 修正：根据IMU定义，Roll > 0 通常意味着右侧下沉（左侧抬高）。
-            # 此时需要右腿多推（增加支撑），左腿少推（减小支撑）以恢复水平。
-            kp_roll = 1000.0
-            kd_roll = 50.0
-
-            F_roll = kp_roll * self.roll + kd_roll * self.roll_vel
-
-            # 简单的重力前馈 (分配给两腿)
-            F_gravity = (self.m_b * self.g) / 2.0
-
-            # 计算PD力 (每条腿独立的高度维持 + Roll 调整)
-            # 注意：这里的 F 是沿虚拟杆向外的推力
-            F_pd_l = kp_h * (L_ref - self.L_virtual_l) + kd_h * (0 - self.DL_virtual_l) - F_roll
-            F_pd_r = kp_h * (L_ref - self.L_virtual_r) + kd_h * (0 - self.DL_virtual_r) + F_roll
-
-            # 限制单腿最大出力 (防止数值爆炸，但要给够力)
-            F_max = 500.0
-            F_l = np.clip(F_pd_l + F_gravity, -F_max, F_max)
-            F_r = np.clip(F_pd_r + F_gravity, -F_max, F_max)
-
-            # Store for debug
-            self.debug_F_l = F_l
-            self.debug_F_r = F_r
-
-            # --- 雅可比转置映射 ---
-            # tau = J^T * [F, T_rot]^T
-            # 这里使用标准的映射关系：
-            # F 是沿虚拟腿向外的推力，T_rot 是让虚拟腿旋转的力矩
-
-            # 左腿
-            J_l = self.compute_virtual_jacobian(self.theta_bl_joint_pos, self.theta_kl)
-            traj_forces_l = np.array([F_l, T_virtual_rot_l])
-            joint_torques_l = J_l.T @ traj_forces_l
-
-            # 右腿
-            J_r = self.compute_virtual_jacobian(self.theta_br_joint_pos, self.theta_kr)
-            traj_forces_r = np.array([F_r, T_virtual_rot_r])
-            joint_torques_r = J_r.T @ traj_forces_r
-
-            # 输出力矩
-            # 轮子力矩直接赋值
-            self.cmd_wheel_torque_l = T_wheel_l
-            self.cmd_wheel_torque_r = -T_wheel_r
-
-            # 关节力矩
-            # 正常情况下 tau = J.T * F 即可
-            # 除非电机安装方向与模型定义相反，否则不需要 torque_sign_fix
-            self.cmd_hip_torque_l = joint_torques_l[0]
-            self.cmd_knee_torque_l = joint_torques_l[1]
-
-            # 右腿因为输入状态读取时做了镜像(Offset - Raw)，
-            # 且URDF Axis为 0 -1 0.
-            # 期望力矩 T (围绕 +Y).
-            # 施加 Effort u -> Torque = u * Axis = u * (0,-1,0) = (0, -u, 0).
-            # 期望 Torque = (0, T, 0).
-            # => -u = T => u = -T.
-            #
-            # 修正：经过再次物理分析，若Axis=(0,-1,0)，Cmd(+) -> Torque(0,-1,0).
-            # 左腿Axis=(0,1,0), Cmd(+) -> Torque(0,1,0).
-            # 我们定义的"正向动作"是两侧一致的(如都向后摆)。
-            # LQR计算出的 torque_r 是对应"右侧正向动作"的力矩.
-            # 右侧正向动作(向后) 需要 Torque(0,1,0) [Wait, Back is +Y rotation?].
-            # 无论如何，LQR视左右对称。
-            # 如果我们给右侧发 +, 它产生 Torque(0,-1,0).
-            # 左侧发 +, 它产生 Torque(0,1,0).
-            # 它们产生的力矩方向相反。
-            # 之前的"Right Leg Crazy"可能正是因为左右不对称。
-            # 这里恢复为不取反，看看效果。因为B矩阵是对称的。
-            # 如果物理安装是对称但相反的，通常软件也需要发反向命令。
-            # 但URDF Axis已经反向了。
-            # ROS Control: Cmd * Axis = Torque.
-            # 如果要产生同向 Torque (e.g. +Y), Left(0,1,0) need Cmd(+). Right(0,-1,0) needs Cmd(-).
-            # 所以之前的 u = -T 是对的？
-            # 让我们保持 u = -T (即 self.cmd_hip_torque_r = -joint_torques_r)
-            # 之前的修改是正确的，这里不改动它。
-
-            # 再次确认：上一轮分析认为Right Leg Logic OK (Cmd -T).
-            # 目前主要改动是B矩阵。
-            self.cmd_hip_torque_r = -joint_torques_r[0]
-            self.cmd_knee_torque_r = -joint_torques_r[1]
-
-            # 软启动逻辑
-            # DISABLE SOFT START: 倒立摆系统是不稳定的，软启动会导致在初始时刻没有足够的力矩去平衡，
-            # 从而导致机器人直接摔倒。现在的LQR参数和电机限幅已经足够安全。
-            # if self.loop_count < self.soft_start_duration:
-            #    scale = self.loop_count / self.soft_start_duration
-            #    self.cmd_wheel_torque_l *= scale
-            #    self.cmd_wheel_torque_r *= scale
-            #    self.loop_count += 1
-
-            # 限幅
-            self.limit_torques()
-
+            self._apply_virtual_forces(u[0], u[1], u[2])
         else:
-            self.fallback_pd_control(state)
+            self.fallback_pd_control(state_error)
+
+    def _apply_virtual_forces(self, F, T_virtual, T_wheel):
+        """把对称虚拟腿力 F、虚拟腿力矩 Tv、轮子力矩 Tw 映射到六个关节力矩。"""
+        # Roll 平衡（左右腿支撑力差）
+        F_roll = 1000.0 * self.roll + 50.0 * self.roll_vel
+
+        F_max = 500.0
+        F_l = float(np.clip(F - F_roll, -F_max, F_max))
+        F_r = float(np.clip(F + F_roll, -F_max, F_max))
+        self.debug_F_l = F_l
+        self.debug_F_r = F_r
+
+        # 反对称模态 PD：左右腿虚拟腿角差、角速度差（稳定 scissor 模态）
+        theta_diff = 0.5 * (self.theta_bl - self.theta_br)
+        dtheta_diff = 0.5 * (self.dtheta_bl - self.dtheta_br)
+        T_v_diff = -(20.0 * theta_diff + 2.0 * dtheta_diff)
+        T_v_l = T_virtual + T_v_diff
+        T_v_r = T_virtual - T_v_diff
+
+        J_l = self.compute_virtual_jacobian(self.theta_bl_joint_pos, self.theta_kl)
+        tau_l = J_l.T @ np.array([F_l, T_v_l])
+        J_r = self.compute_virtual_jacobian(self.theta_br_joint_pos, self.theta_kr)
+        tau_r = J_r.T @ np.array([F_r, T_v_r])
+
+        # 左轮轴 +Y，右轮轴 -Y，因此右轮命令取反
+        self.cmd_wheel_torque_l = float(T_wheel)
+        self.cmd_wheel_torque_r = float(-T_wheel)
+
+        self.cmd_hip_torque_l = tau_l[0]
+        self.cmd_knee_torque_l = tau_l[1]
+        self.cmd_hip_torque_r = -tau_r[0]
+        self.cmd_knee_torque_r = -tau_r[1]
+
+        self.limit_torques()
 
     def limit_torques(self):
         self.cmd_wheel_torque_l = np.clip(self.cmd_wheel_torque_l, -self.max_wheel_torque, self.max_wheel_torque)
@@ -708,34 +643,13 @@ class PureLQRController(Node):
         self.cmd_knee_torque_r  = np.clip(self.cmd_knee_torque_r,  -self.max_knee_torque,  self.max_knee_torque)
 
 
-    def fallback_pd_control(self, state):
-        """备用PD控制器 (当LQR不可用时)"""
-        # 简单解耦PD
-
-        # 1. 俯仰平衡 (主要靠轮子力矩)
-        pitch_err = state[4]
-        pitch_vel = state[5]
-        T_bal = -(15.0 * pitch_err + 3.0 * pitch_vel)
-
-        # 2. 偏航控制 (轮子差速)
-        yaw_err = state[6]
-        yaw_vel = state[7]
-        T_yaw = -(5.0 * yaw_err + 1.0 * yaw_vel)
-
-        # 3. 高度控制 (靠腿部推力) - 极其简化
-        h_err = state[2]
-        h_vel = state[3]
-        F_h = -(100.0 * h_err + 10.0 * h_vel)
-        # 简单的力分配: 假设力均匀分配给髋和膝 (实际需要雅可比)
-        T_leg = F_h * 0.1
-
-        self.cmd_wheel_torque_l = T_bal - T_yaw
-        self.cmd_wheel_torque_r = -(T_bal + T_yaw) # 右侧力矩取反
-
-        self.cmd_hip_torque_l = T_leg
-        self.cmd_hip_torque_r = T_leg
-        self.cmd_knee_torque_l = T_leg
-        self.cmd_knee_torque_r = T_leg
+    def fallback_pd_control(self, state_error):
+        """备用 PD 控制器 (当 LQR 不可用时)"""
+        L_err, L_dot, th_err, dth, th_w, dth_w, phi, dphi = state_error
+        F = self.u_ff[0] - 500.0 * L_err - 30.0 * L_dot
+        T_virtual = self.u_ff[1] - 10.0 * th_err - 1.0 * dth
+        T_wheel = self.u_ff[2] - 20.0 * phi - 2.0 * dphi - 0.2 * dth_w
+        self._apply_virtual_forces(F, T_virtual, T_wheel)
 
     # 检查LQR计算
     def validate_lqr(self):
@@ -786,13 +700,15 @@ class PureLQRController(Node):
             u = self.debug_u
             self.get_logger().info(
                 f"pitch={math.degrees(self.theta_b):.2f}deg rate={self.dtheta_b:.2f} "
+                f"roll={math.degrees(self.roll):.2f}deg yaw={math.degrees(self.yaw):.2f}deg yawrate={self.yaw_vel:.2f} "
                 f"L={self.L_virtual_l:.3f}/{self.L_virtual_r:.3f} "
+                f"Ld={self.DL_virtual_l:.2f}/{self.DL_virtual_r:.2f} "
                 f"th={self.theta_bl:.3f}/{self.theta_br:.3f} "
                 f"dth={self.dtheta_bl:.2f}/{self.dtheta_br:.2f} "
                 f"wpos={self.theta_wl:.2f}/{self.theta_wr:.2f} "
                 f"wvel={self.dtheta_wl:.2f}/{self.dtheta_wr:.2f} "
                 f"F={self.debug_F_l:.1f}/{self.debug_F_r:.1f} "
-                f"u=[{u[0]:.2f},{u[1]:.2f},{u[2]:.2f},{u[3]:.2f}]"
+                f"u=[F={u[0]:.1f},Tv={u[1]:.2f},Tw={u[2]:.2f}]"
             )
 
     def publish_joint_command(self, publisher, value):
