@@ -103,28 +103,39 @@ class PureLQRController(Node):
         self.l_com_to_wheel = 0.172   # 腿部质心距轮轴 [m]
 
         # 虚拟腿相关
-        # 髋关节距轮子轴高度 0.350 (用于目标设定)
+        # 髋关节距轮子轴高度 0.176 (与论文线性化模型对应的标称腿长)
         # 虚拟腿长度
-        self.target_height = 0.350
+        self.target_height = 0.176
         self.half_wheel_track = 0.175 # 二分之一轮距 [m]
+
+        # 初始折叠姿态（与 URDF xacro 中的初始关节角一致）：
+        # 虚拟腿垂直，且长度等于 target_height
+        self.initial_knee_angle = math.acos(
+            (self.target_height**2 - self.l_thigh**2 - self.l_shank**2)
+            / (2.0 * self.l_thigh * self.l_shank))
+        self.initial_hip_angle = -math.atan2(
+            self.l_shank * math.sin(self.initial_knee_angle),
+            self.l_thigh + self.l_shank * math.cos(self.initial_knee_angle))
 
         self.m_w = 0.982              # 轮子质量 [kg]
         self.m_l = 2.047              # 腿部质量 [kg]
 
-        # Initialize joint variables
-        self.theta_bl_joint_pos = 0.0
+        # Initialize joint variables (q=0 对应 URDF 中的初始折叠姿态)
+        self.theta_bl_joint_pos = self.initial_hip_angle
         self.dtheta_bl_joint_vel = 0.0
-        self.theta_kl = 0.0
+        self.theta_kl = self.initial_knee_angle
         self.dtheta_kl = 0.0
 
-        self.theta_br_joint_pos = 0.0
+        self.theta_br_joint_pos = self.initial_hip_angle
         self.dtheta_br_joint_vel = 0.0
-        self.theta_kr = 0.0
+        self.theta_kr = self.initial_knee_angle
         self.dtheta_kr = 0.0
 
-        # 控制限制
+        # 控制限制（与 URDF 中 command_interface 的 effort 限幅一致）
         self.max_wheel_velocity = 25.0   # 最大轮子速度 [rad/s]
-        self.max_torque = 60.0           # 最大关节力矩 [Nm]
+        self.max_wheel_torque = 15.0     # 轮子力矩 [Nm]
+        self.max_hip_torque = 30.0       # 髋关节力矩 [Nm]
+        self.max_knee_torque = 25.0      # 膝关节力矩 [Nm]
 
         # 初始化LQR
         self.init_lqr()
@@ -174,7 +185,13 @@ class PureLQRController(Node):
 
         # 安全检查标志位
         self.all_joints_ready = False
+        self.joint_state_received = False
         self.initial_check_time = self.get_clock().now()
+
+        self.log_counter = 0
+        self.debug_u = np.zeros(4)
+        self.debug_F_l = 0.0
+        self.debug_F_r = 0.0
 
         self.get_logger().info("纯LQR轮腿机器人控制器已启动 - 等待所有关节控制器上线...")
 
@@ -190,26 +207,16 @@ class PureLQRController(Node):
             if not msg.name:
                 return
 
+            self.joint_state_received = True
+
             # 建立映射
             name_map = {name: i for i, name in enumerate(msg.name)}
 
-            # DEBUG: Print raw positions periodically
-            ts = self.get_clock().now().nanoseconds / 1e9
-            if int(ts * 10) % 20 == 0: # Print every 2 seconds roughly
-                 hl_idx = name_map.get('left_hip_joint')
-                 hr_idx = name_map.get('right_hip_joint')
-                 if hl_idx is not None and hr_idx is not None:
-                     raw_hl = msg.position[hl_idx]
-                     raw_hr = msg.position[hr_idx]
-                     self.get_logger().info(f"DEBUG: Raw Hip Pos -> L: {raw_hl:.3f}, R: {raw_hr:.3f}")
-
-            # URDF中初始关节偏移已归零 (initial_hip=0, initial_knee=0)
-            # 这意味着 q=0 对应腿部自然垂直下垂(完全伸直)
-            # LQR控制器需要的状态也是相对于平衡点的偏差
-            # 这里的Offset现在应该为0
-            q_hip_offset_l = 0.0
-            q_hip_offset_r = 0.0
-            q_knee_offset = 0.0
+            # URDF 中初始姿态由 xacro 的初始关节角给出，q=0 对应折叠平衡姿态。
+            # q_phys = initial_angle + mirror_factor * q_raw
+            q_hip_offset_l = self.initial_hip_angle
+            q_hip_offset_r = self.initial_hip_angle
+            q_knee_offset = self.initial_knee_angle
 
             # 辅助函数：安全获取数据
             def get_val(arr, idx, default=0.0):
@@ -466,10 +473,11 @@ class PureLQRController(Node):
             self.dtheta_bl,     # [1] 左虚拟腿角速度
             self.theta_br,      # [2] 右虚拟腿角
             self.dtheta_br,     # [3] 右虚拟腿角速度
-            self.theta_wl,      # [4] 左轮角度
-            self.dtheta_wl,     # [5] 左轮角速度
-            self.theta_wr,      # [6] 右轮角度
-            self.dtheta_wr,     # [7] 右轮角速度
+            # 论文模型中的轮子转角/角速度正方向与 URDF +Y 轴正方向相反
+            -self.theta_wl,     # [4] 左轮角度
+            -self.dtheta_wl,    # [5] 左轮角速度
+            -self.theta_wr,     # [6] 右轮角度
+            -self.dtheta_wr,    # [7] 右轮角速度
             self.theta_b,       # [8] 机体俯仰角 (theta_b)
             self.dtheta_b       # [9] 机体俯仰角速度
         ])
@@ -577,6 +585,7 @@ class PureLQRController(Node):
 
             # u = -K * error (4x1)
             u = -self.K @ state_error
+            self.debug_u = u
 
             T_wheel_l = u[2]
             T_wheel_r = u[3]
@@ -691,12 +700,12 @@ class PureLQRController(Node):
             self.fallback_pd_control(state)
 
     def limit_torques(self):
-        self.cmd_wheel_torque_l = np.clip(self.cmd_wheel_torque_l, -self.max_torque, self.max_torque)
-        self.cmd_wheel_torque_r = np.clip(self.cmd_wheel_torque_r, -self.max_torque, self.max_torque)
-        self.cmd_hip_torque_l   = np.clip(self.cmd_hip_torque_l,   -self.max_torque, self.max_torque)
-        self.cmd_hip_torque_r   = np.clip(self.cmd_hip_torque_r,   -self.max_torque, self.max_torque)
-        self.cmd_knee_torque_l  = np.clip(self.cmd_knee_torque_l,  -self.max_torque, self.max_torque)
-        self.cmd_knee_torque_r  = np.clip(self.cmd_knee_torque_r,  -self.max_torque, self.max_torque)
+        self.cmd_wheel_torque_l = np.clip(self.cmd_wheel_torque_l, -self.max_wheel_torque, self.max_wheel_torque)
+        self.cmd_wheel_torque_r = np.clip(self.cmd_wheel_torque_r, -self.max_wheel_torque, self.max_wheel_torque)
+        self.cmd_hip_torque_l   = np.clip(self.cmd_hip_torque_l,   -self.max_hip_torque,   self.max_hip_torque)
+        self.cmd_hip_torque_r   = np.clip(self.cmd_hip_torque_r,   -self.max_hip_torque,   self.max_hip_torque)
+        self.cmd_knee_torque_l  = np.clip(self.cmd_knee_torque_l,  -self.max_knee_torque,  self.max_knee_torque)
+        self.cmd_knee_torque_r  = np.clip(self.cmd_knee_torque_r,  -self.max_knee_torque,  self.max_knee_torque)
 
 
     def fallback_pd_control(self, state):
@@ -772,11 +781,18 @@ class PureLQRController(Node):
         self.publish_joint_command(self.right_knee_pub,  self.cmd_knee_torque_r)
 
         # 调试信息
-        if int(self.get_clock().now().nanoseconds / 1e9) % 2 == 0: # 提高日志频率
+        self.log_counter += 1
+        if self.log_counter % 10 == 0:
+            u = self.debug_u
             self.get_logger().info(
-                f"Pitch: {math.degrees(self.theta_b):.1f}deg | "
-                f"Torques(Nm) -> W_L:{self.cmd_wheel_torque_l:.2f} W_R:{self.cmd_wheel_torque_r:.2f} "
-                f"H_L:{self.cmd_hip_torque_l:.2f} K_L:{self.cmd_knee_torque_l:.2f}"
+                f"pitch={math.degrees(self.theta_b):.2f}deg rate={self.dtheta_b:.2f} "
+                f"L={self.L_virtual_l:.3f}/{self.L_virtual_r:.3f} "
+                f"th={self.theta_bl:.3f}/{self.theta_br:.3f} "
+                f"dth={self.dtheta_bl:.2f}/{self.dtheta_br:.2f} "
+                f"wpos={self.theta_wl:.2f}/{self.theta_wr:.2f} "
+                f"wvel={self.dtheta_wl:.2f}/{self.dtheta_wr:.2f} "
+                f"F={self.debug_F_l:.1f}/{self.debug_F_r:.1f} "
+                f"u=[{u[0]:.2f},{u[1]:.2f},{u[2]:.2f},{u[3]:.2f}]"
             )
 
     def publish_joint_command(self, publisher, value):
@@ -788,6 +804,9 @@ class PureLQRController(Node):
         """检查是否有订阅者连接到我们的发布话题"""
         # 简单判定：如果我们发布的话题都有订阅者，说明控制器已经启动并正在监听
         # 这种方法比查询 controller_manager 服务更轻量
+        if not self.joint_state_received:
+            return False
+
         subs_lh = self.left_hip_pub.get_subscription_count()
         subs_lk = self.left_knee_pub.get_subscription_count()
         subs_lw = self.left_wheel_pub.get_subscription_count()

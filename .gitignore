@@ -1,0 +1,20 @@
+# ROS 2 / colcon build artifacts
+build/
+install/
+log/
+
+# CMake / IDE
+cmake-build-*/
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Runtime logs
+*.log
+
+# OS / editor temp files
+*.swp
+.DS_Store

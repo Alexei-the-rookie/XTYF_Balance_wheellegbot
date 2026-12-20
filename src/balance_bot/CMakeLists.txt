@@ -19,6 +19,7 @@ find_package(ros_gz_sim REQUIRED)
 
 install(PROGRAMS
   src/initial_pose_controller.py
+  src/startup_activator.py
   src/controller.cpp
   DESTINATION lib/${PROJECT_NAME})
 
