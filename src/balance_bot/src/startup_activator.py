@@ -30,7 +30,8 @@ class StartupActivator(Node):
         request = SwitchController.Request()
         request.activate_controllers = self.controllers
         request.strictness = SwitchController.Request.BEST_EFFORT
-        request.timeout.sec = 0
+        # 显式给足超时，避免 Gazebo 解除暂停较慢时按默认 1 s 超时退出
+        request.timeout.sec = 5
         request.timeout.nanosec = 0
         future = client.call_async(request)
 
