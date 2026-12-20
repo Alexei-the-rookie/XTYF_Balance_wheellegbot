@@ -13,11 +13,12 @@
 
     <!-- 初始角度参数 -->
     <!-- 髋关节高度 0.176 => Hip: -1.55 rad, Knee: 2.48 rad -->
-    <xacro:property name="initial_hip_angle" value="-1.55" />
-    <xacro:property name="initial_knee_angle" value="2.48" />
-
     <!-- 镜像因子 -->
     <xacro:property name="mirror_factor" value="${-1 if mirror else 1}" />
+
+    <!-- 将初始偏置归零，简化控制模型，平衡姿态由控制器去寻找 -->
+    <xacro:property name="initial_hip_angle" value="0.0" />
+    <xacro:property name="initial_knee_angle" value="0.0" />
 
     <!-- ========== 大腿 (Thigh) ========== -->
     <link name="${prefix}_thigh">
@@ -48,7 +49,7 @@
       <parent link="${parent}"/>
       <child link="${prefix}_thigh"/>
       <origin rpy="0 ${initial_hip_angle} 0" xyz="${x} ${y} ${z}"/>
-      <axis xyz="0 1 0"/>
+      <axis xyz="0 ${mirror_factor} 0"/>
       <limit lower="-3.0" upper="1.0" effort="30.0" velocity="10.0"/>
     </joint>
 
@@ -81,7 +82,7 @@
       <parent link="${prefix}_thigh"/>
       <child link="${prefix}_shank"/>
       <origin rpy="0 ${initial_knee_angle} 0" xyz="0 0 ${-thigh_length}"/>
-      <axis xyz="0 1 0"/>
+      <axis xyz="0 ${mirror_factor} 0"/>
       <limit lower="0.0" upper="3.0" effort="50.0" velocity="10.0"/>
     </joint>
 
@@ -114,7 +115,7 @@
       <parent link="${prefix}_shank"/>
       <child link="${prefix}_wheel"/>
       <origin xyz="0 0 ${-shank_length}" rpy="0 0 0"/>
-      <axis xyz="0 1 0"/>
+      <axis xyz="0 ${mirror_factor} 0"/>
     </joint>
 
     <!-- ========== 传输定义 ========== -->

@@ -1,0 +1,59 @@
+[0.014s] Invoking command in '/home/nuaawzh/dev_ws/build/balance_bot': CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH}:/opt/ros/jazzy DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake /home/nuaawzh/dev_ws/src/balance_bot -DCMAKE_INSTALL_PREFIX=/home/nuaawzh/dev_ws/install/balance_bot
+[0.107s] -- Found ament_cmake: 2.5.5 (/opt/ros/jazzy/share/ament_cmake/cmake)
+[0.503s] -- Override CMake install command with custom implementation using symlinks instead of copying resources
+[0.647s] -- Found rclcpp: 28.1.16 (/opt/ros/jazzy/share/rclcpp/cmake)
+[0.822s] -- Found rosidl_generator_c: 4.6.7 (/opt/ros/jazzy/share/rosidl_generator_c/cmake)
+[0.859s] -- Found rosidl_generator_cpp: 4.6.7 (/opt/ros/jazzy/share/rosidl_generator_cpp/cmake)
+[0.925s] -- Using all available rosidl_typesupport_c: rosidl_typesupport_fastrtps_c;rosidl_typesupport_introspection_c
+[0.990s] -- Using all available rosidl_typesupport_cpp: rosidl_typesupport_fastrtps_cpp;rosidl_typesupport_introspection_cpp
+[1.306s] -- Found rmw_implementation_cmake: 7.3.3 (/opt/ros/jazzy/share/rmw_implementation_cmake/cmake)
+[1.325s] -- Found rmw_fastrtps_cpp: 8.4.3 (/opt/ros/jazzy/share/rmw_fastrtps_cpp/cmake)
+[1.597s] -- Using RMW implementation 'rmw_fastrtps_cpp' as default
+[1.917s] -- Found geometry_msgs: 5.3.6 (/opt/ros/jazzy/share/geometry_msgs/cmake)
+[2.077s] -- Found sensor_msgs: 5.3.6 (/opt/ros/jazzy/share/sensor_msgs/cmake)
+[2.175s] -- Found tf2_ros: 0.36.19 (/opt/ros/jazzy/share/tf2_ros/cmake)
+[2.693s] -- Found urdf: 2.10.0 (/opt/ros/jazzy/share/urdf/cmake)
+[2.781s] -- Found xacro: 2.1.1 (/opt/ros/jazzy/share/xacro/cmake)
+[2.788s] -- Found ros_gz: 1.0.18 (/opt/ros/jazzy/share/ros_gz/cmake)
+[2.793s] -- Found ros_gz_sim: 1.0.18 (/opt/ros/jazzy/share/ros_gz_sim/cmake)
+[2.817s] -- Found ament_lint_auto: 0.17.4 (/opt/ros/jazzy/share/ament_lint_auto/cmake)
+[3.032s] -- Added test 'cppcheck' to perform static code analysis on C / C++ code
+[3.032s] -- Configured cppcheck include dirs: 
+[3.032s] -- Configured cppcheck exclude dirs and/or files: 
+[3.040s] -- Added test 'flake8' to check Python code syntax and style conventions
+[3.040s] -- Configured 'flake8' exclude dirs and/or files: 
+[3.046s] -- Added test 'lint_cmake' to check CMake code style
+[3.050s] -- Added test 'pep257' to check Python code against some of the docstring style conventions in PEP 257
+[3.062s] -- Added test 'uncrustify' to check C / C++ code style
+[3.062s] -- Configured uncrustify additional arguments: 
+[3.066s] -- Added test 'xmllint' to check XML markup files
+[3.084s] -- Configuring done (3.1s)
+[3.182s] -- Generating done (0.0s)
+[3.194s] -- Build files have been written to: /home/nuaawzh/dev_ws/build/balance_bot
+[3.208s] Invoked command in '/home/nuaawzh/dev_ws/build/balance_bot' returned '0': CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH}:/opt/ros/jazzy DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake /home/nuaawzh/dev_ws/src/balance_bot -DCMAKE_INSTALL_PREFIX=/home/nuaawzh/dev_ws/install/balance_bot
+[3.210s] Invoking command in '/home/nuaawzh/dev_ws/build/balance_bot': CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH}:/opt/ros/jazzy DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake --build /home/nuaawzh/dev_ws/build/balance_bot -- -j32 -l32
+[3.274s] Invoked command in '/home/nuaawzh/dev_ws/build/balance_bot' returned '0': CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH}:/opt/ros/jazzy DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake --build /home/nuaawzh/dev_ws/build/balance_bot -- -j32 -l32
+[3.289s] Invoking command in '/home/nuaawzh/dev_ws/build/balance_bot': CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH}:/opt/ros/jazzy DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake --install /home/nuaawzh/dev_ws/build/balance_bot
+[3.301s] -- Install configuration: ""
+[3.302s] -- Execute custom install script
+[3.302s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/lib/balance_bot/initial_pose_controller.py
+[3.302s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/launch/control.launch.py
+[3.303s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/urdf/bot_with_sensors.xacro
+[3.303s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/urdf/leg_initial_pose_module.xacro
+[3.303s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/urdf/wheel_leg_initial_pose.xacro
+[3.304s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/ament_index/resource_index/package_run_dependencies/balance_bot
+[3.304s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/ament_index/resource_index/parent_prefix_path/balance_bot
+[3.304s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/environment/ament_prefix_path.sh
+[3.304s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/environment/ament_prefix_path.dsv
+[3.304s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/environment/path.sh
+[3.305s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/environment/path.dsv
+[3.305s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/local_setup.bash
+[3.305s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/local_setup.sh
+[3.305s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/local_setup.zsh
+[3.305s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/local_setup.dsv
+[3.306s] -- Symlinking: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/package.dsv
+[3.319s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/ament_index/resource_index/packages/balance_bot
+[3.319s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/cmake/balance_botConfig.cmake
+[3.319s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/cmake/balance_botConfig-version.cmake
+[3.320s] -- Up-to-date symlink: /home/nuaawzh/dev_ws/install/balance_bot/share/balance_bot/package.xml
+[3.322s] Invoked command in '/home/nuaawzh/dev_ws/build/balance_bot' returned '0': CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH}:/opt/ros/jazzy DEBUGINFOD_URLS=https://debuginfod.ubuntu.com /usr/bin/cmake --install /home/nuaawzh/dev_ws/build/balance_bot

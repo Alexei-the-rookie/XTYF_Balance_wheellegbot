@@ -35,11 +35,6 @@ def generate_launch_description():
         }]
     )
 
-    joint_state_publisher = Node(
-        package='joint_state_publisher',
-        executable='joint_state_publisher',
-        parameters=[{'use_sim_time': True}]
-    )
 
     spawn_entity = Node(
         package='ros_gz_sim',
@@ -47,7 +42,11 @@ def generate_launch_description():
         arguments=[
             '-name', 'wheel_leg_robot',
             '-topic', 'robot_description',
-            '-x', '0.0', '-y', '0.0', '-z', '0.3'
+            '-x', '0.0', '-y', '0.0', '-z', '0.5',
+            '-J', 'left_hip_joint', '-0.6',
+            '-J', 'right_hip_joint', '-0.6',
+            '-J', 'left_knee_joint', '1.2',
+            '-J', 'right_knee_joint', '1.2'
         ]
     )
 
@@ -133,7 +132,6 @@ def generate_launch_description():
     return LaunchDescription([
         gazebo_launch,
         robot_state_publisher,
-        joint_state_publisher,
         spawn_entity,
         bridge,
         delay_controllers_after_spawn,

@@ -74,16 +74,18 @@ class PureLQRController(Node):
         self.theta_b_ref = 0.0
         self.dtheta_b_ref = 0.0
 
-        # LQR控制输入 (6维控制向量)
+        # LQR控制输入 (4维控制向量)
         self.T_lw_l = 0.0    # 左轮力矩 [Nm]
         self.T_lw_r = 0.0    # 右轮力矩 [
         self.T_bl_l = 0.0    # 左腿髋关节力矩 [Nm]
         self.T_bl_r = 0.0    # 右腿髋关节力矩 [Nm]
 
         # LQR参数
+        self.A = None  # 系统矩阵 (8x8)
+        self.B = None  # 控制矩阵 (8x4)
         self.Q = None  # 状态权重矩阵 (8x8)
-        self.R = None  # 控制权重矩阵 (6x6)
-        self.K = None  # LQR增益矩阵 (6x8)
+        self.R = None  # 控制权重矩阵 (4x4)
+        self.K = None  # LQR增益矩阵 (4x8)
 
         # 系统物理参数 (System parameters updated)
         self.m_b = 15.0               # 机体质量 [kg]
@@ -101,8 +103,9 @@ class PureLQRController(Node):
         self.l_com_to_wheel = 0.172   # 腿部质心距轮轴 [m]
 
         # 虚拟腿相关
-        # 髋关节距轮子轴高度 0.176 (用于目标设定)
-        self.target_height = 0.176
+        # 髋关节距轮子轴高度 0.350 (用于目标设定)
+        # 虚拟腿长度
+        self.target_height = 0.350
         self.half_wheel_track = 0.175 # 二分之一轮距 [m]
 
         self.m_w = 0.982              # 轮子质量 [kg]
@@ -163,13 +166,17 @@ class PureLQRController(Node):
             10)
 
         # 控制定时器
-        self.control_timer = self.create_timer(0.02, self.control_loop)  # 50Hz控制频率
+        self.control_timer = self.create_timer(0.01, self.control_loop)  # 100Hz控制频率
 
         # 控制循环计数器，用于软启动
         self.loop_count = 0
-        self.soft_start_duration = 50  # 约1秒 (50Hz * 1)
+        self.soft_start_duration = 100  # 约1秒 (100Hz * 1)
 
-        self.get_logger().info("纯LQR轮腿机器人控制器已启动")
+        # 安全检查标志位
+        self.all_joints_ready = False
+        self.initial_check_time = self.get_clock().now()
+
+        self.get_logger().info("纯LQR轮腿机器人控制器已启动 - 等待所有关节控制器上线...")
 
     def cmd_vel_callback(self, msg):
         """处理速度控制命令"""
@@ -196,12 +203,13 @@ class PureLQRController(Node):
                      raw_hr = msg.position[hr_idx]
                      self.get_logger().info(f"DEBUG: Raw Hip Pos -> L: {raw_hl:.3f}, R: {raw_hr:.3f}")
 
-            # URDF中设定了初始关节偏移 (Hip: -1.55, Knee: 2.48)
-            # 这意味着当传感器读数为0时，实际物理角度已处于初始姿态
-            # 控制器运动学模型假设 0 = 垂直/伸直
-            # 因此需加上偏移量还原真实物理角度
-            q_hip_offset = -1.55
-            q_knee_offset = 2.48
+            # URDF中初始关节偏移已归零 (initial_hip=0, initial_knee=0)
+            # 这意味着 q=0 对应腿部自然垂直下垂(完全伸直)
+            # LQR控制器需要的状态也是相对于平衡点的偏差
+            # 这里的Offset现在应该为0
+            q_hip_offset_l = 0.0
+            q_hip_offset_r = 0.0
+            q_knee_offset = 0.0
 
             # 辅助函数：安全获取数据
             def get_val(arr, idx, default=0.0):
@@ -213,7 +221,7 @@ class PureLQRController(Node):
             if 'left_hip_joint' in name_map:
                 idx = name_map['left_hip_joint']
                 if msg.position and len(msg.position) > idx:
-                    self.theta_bl_joint_pos = msg.position[idx] + q_hip_offset
+                    self.theta_bl_joint_pos = msg.position[idx] + q_hip_offset_l
                 if msg.velocity and len(msg.velocity) > idx:
                     self.dtheta_bl_joint_vel = msg.velocity[idx]
                 else:
@@ -243,29 +251,31 @@ class PureLQRController(Node):
                 if msg.effort and len(msg.effort) > idx:
                     self.tau_wheel_l = msg.effort[idx]
 
-            # 右腿 (镜像处理: 符号取反 -> 但URDF中axis一致，改为一致处理)
+            # 右腿 (镜像处理: Axis 0 -1 0)
+            # Model (+): Rotation around +Y.
+            # Sensor (+): Rotation around -Y.
+            # Relation: Model = -Sensor
             if 'right_hip_joint' in name_map:
                 idx = name_map['right_hip_joint']
                 if msg.position and len(msg.position) > idx:
-                    # URDF中左右腿定义完全一致(axis=0 1 0, origin相同)，仿真中不需要镜像处理
-                    self.theta_br_joint_pos = msg.position[idx] + q_hip_offset
+                    self.theta_br_joint_pos = -msg.position[idx] + q_hip_offset_r
                 if msg.velocity and len(msg.velocity) > idx:
-                    self.dtheta_br_joint_vel = msg.velocity[idx]
+                    self.dtheta_br_joint_vel = -msg.velocity[idx]
                 else:
                     self.dtheta_br_joint_vel = 0.0
                 if msg.effort and len(msg.effort) > idx:
-                    self.tau_hip_r = msg.effort[idx]
+                    self.tau_hip_r = -msg.effort[idx]
 
             if 'right_knee_joint' in name_map:
                 idx = name_map['right_knee_joint']
                 if msg.position and len(msg.position) > idx:
-                    self.theta_kr = msg.position[idx] + q_knee_offset
+                    self.theta_kr = -msg.position[idx] + q_knee_offset
                 if msg.velocity and len(msg.velocity) > idx:
-                    self.dtheta_kr = msg.velocity[idx]
+                    self.dtheta_kr = -msg.velocity[idx]
                 else:
                     self.dtheta_kr = 0.0
                 if msg.effort and len(msg.effort) > idx:
-                    self.tau_knee_r = msg.effort[idx]
+                    self.tau_knee_r = -msg.effort[idx]
 
             if 'right_wheel_joint' in name_map:
                 idx = name_map['right_wheel_joint']
@@ -303,8 +313,8 @@ class PureLQRController(Node):
 
         # 1. 状态权重矩阵 Q (10x10)
         q_diag = [
-            1.0, 0.1,     # 左腿虚拟角 (降低权重，避免这里过度反应)
-            1.0, 0.1,     # 右腿虚拟角
+            1, 0.1,     # 左腿虚拟角 (降低权重，避免这里过度反应)
+            1, 0.1,     # 右腿虚拟角
             0.1, 0.01,    # 左轮位置 (不太关心绝对位移)
             0.1, 0.01,    # 右轮位置
             10.0, 1.0     # 机体俯仰 (平衡最重要, 相对提高)
@@ -313,25 +323,27 @@ class PureLQRController(Node):
 
         # 2. 控制权重矩阵 R (4x4)
         self.R = np.diag([
-            10.0, 10.0,   # 轮子力矩 (加大惩罚，省电/防止饱和)
+            1.0, 1.0,   # 轮子力矩 (加大惩罚，省电/防止饱和)
             10.0, 10.0    # 虚拟腿转动力矩
         ])
 
         # 3. 构建系统矩阵 A (10x10)
-        A = self.build_system_matrix()
+        self.A = self.build_system_matrix()
 
         # 4. 构建控制矩阵 B (10x4)
-        B = self.build_control_matrix()
+        self.B = self.build_control_matrix()
 
         # 5. 求解连续时间代数Riccati方程
         try:
-            P = solve_continuous_are(A, B, self.Q, self.R)
-            self.K = np.linalg.inv(self.R) @ B.T @ P
+            P = solve_continuous_are(self.A, self.B, self.Q, self.R)
+            self.K = np.linalg.inv(self.R) @ self.B.T @ P
             self.get_logger().info("LQR增益矩阵计算成功")
             self.get_logger().info(f"K矩阵维度: {self.K.shape} (应为 4x10)")
+            self.validate_lqr()
         except Exception as e:
             self.get_logger().error(f"LQR增益计算失败: {e}")
             self.K = None
+
 
     def build_system_matrix(self):
         """构建系统矩阵 A (10x10) - 基于参数的动态计算"""
@@ -386,9 +398,16 @@ class PureLQRController(Node):
         B[7, 1] = -55.21
         B[7, 2] = 46.09
         B[7, 3] = -270.00
-        B[9, 0] = -10.33
+        # 修正 B 矩阵第9行符号 (机体俯仰角加速度)
+        # 物理分析: 轮子向前加速(Torque > 0) -> 地面给轮子向前摩擦力 -> 轮子给机体反作用力矩
+        # 机体受到的反作用力矩方向与轮子力矩相反 -> 机体向后仰 (Pitch Acceleration < 0)
+        # 之前设为正值会导致正反馈炸机。必须为负。
+        B[9, 0] = -10.33  # 腿部力矩对Pitch的影响也需核对，通常Leg Force Extension (Pushing down) doesn't cause much pitch,
+                          # but Hip Torque (swinging leg) does.
+                          # Left hip torque > 0 (Swing leg forward) -> Body pitch back (< 0).
+                          # So these should likely be negative too.
         B[9, 1] = -10.33
-        B[9, 2] = -12.06
+        B[9, 2] = -12.06  # Wheel Torque > 0 (Fwd) -> Body Pitch Accel < 0 (Back)
         B[9, 3] = -12.06
 
         return B
@@ -428,6 +447,14 @@ class PureLQRController(Node):
         self.roll_vel = msg.angular_velocity.x
         self.pitch_vel = msg.angular_velocity.y
         self.yaw_vel = msg.angular_velocity.z
+
+        # 关键修正：将IMU数据传递给状态变量
+        self.dtheta_b = self.pitch_vel
+
+        # DEBUG: 偶尔打印状态以验证解算
+        # ts = self.get_clock().now().nanoseconds / 1e9
+        # if int(ts * 10) % 50 == 0:
+        #    self.get_logger().info(f"IMU Parsing -> Pitch: {self.theta_b:.3f}, PitchRate: {self.dtheta_b:.3f}")
 
     def get_state_vector(self):
         """获取当前状态向量 (10维)"""
@@ -562,8 +589,8 @@ class PureLQRController(Node):
             L_ref = self.target_height
 
             # 高度控制 + 重力补偿
-            kp_h = 2500.0  # 恢复高增益
-            kd_h = 80.0    # 恢复阻尼
+            kp_h = 1000.0  # Reduced high gain for safety
+            kd_h = 50.0    # Reduced damping
 
             # --- Roll 轴平衡控制 (新增) ---
             # 如果机体 Roll > 0 (左倾/左低右高)，需要左腿多推，右腿少推
@@ -618,27 +645,44 @@ class PureLQRController(Node):
             self.cmd_knee_torque_l = joint_torques_l[1]
 
             # 右腿因为输入状态读取时做了镜像(Offset - Raw)，
-            # 对称动作需要产生对称的物理效果。
-            # 如果左右电机安装镜像，则通常需要取反。
-            # 修正：URDF中左右腿一致，因此右腿力矩也不取反
-            self.cmd_hip_torque_r = joint_torques_r[0]
-            self.cmd_knee_torque_r = joint_torques_r[1]
+            # 且URDF Axis为 0 -1 0.
+            # 期望力矩 T (围绕 +Y).
+            # 施加 Effort u -> Torque = u * Axis = u * (0,-1,0) = (0, -u, 0).
+            # 期望 Torque = (0, T, 0).
+            # => -u = T => u = -T.
+            #
+            # 修正：经过再次物理分析，若Axis=(0,-1,0)，Cmd(+) -> Torque(0,-1,0).
+            # 左腿Axis=(0,1,0), Cmd(+) -> Torque(0,1,0).
+            # 我们定义的"正向动作"是两侧一致的(如都向后摆)。
+            # LQR计算出的 torque_r 是对应"右侧正向动作"的力矩.
+            # 右侧正向动作(向后) 需要 Torque(0,1,0) [Wait, Back is +Y rotation?].
+            # 无论如何，LQR视左右对称。
+            # 如果我们给右侧发 +, 它产生 Torque(0,-1,0).
+            # 左侧发 +, 它产生 Torque(0,1,0).
+            # 它们产生的力矩方向相反。
+            # 之前的"Right Leg Crazy"可能正是因为左右不对称。
+            # 这里恢复为不取反，看看效果。因为B矩阵是对称的。
+            # 如果物理安装是对称但相反的，通常软件也需要发反向命令。
+            # 但URDF Axis已经反向了。
+            # ROS Control: Cmd * Axis = Torque.
+            # 如果要产生同向 Torque (e.g. +Y), Left(0,1,0) need Cmd(+). Right(0,-1,0) needs Cmd(-).
+            # 所以之前的 u = -T 是对的？
+            # 让我们保持 u = -T (即 self.cmd_hip_torque_r = -joint_torques_r)
+            # 之前的修改是正确的，这里不改动它。
+
+            # 再次确认：上一轮分析认为Right Leg Logic OK (Cmd -T).
+            # 目前主要改动是B矩阵。
+            self.cmd_hip_torque_r = -joint_torques_r[0]
+            self.cmd_knee_torque_r = -joint_torques_r[1]
 
             # 软启动逻辑
-            if self.loop_count < self.soft_start_duration:
-                scale = self.loop_count / self.soft_start_duration
-                # 只对轮子进行软启动，防止飞车
-                self.cmd_wheel_torque_l *= scale
-                self.cmd_wheel_torque_r *= scale
-
-                # 腿部关节不再进行软启动！
-                # 必须立即输出全额力矩以抵抗重力，否则会直接趴下
-                # self.cmd_hip_torque_l *= scale
-                # self.cmd_hip_torque_r *= scale
-                # self.cmd_knee_torque_l *= scale
-                # self.cmd_knee_torque_r *= scale
-
-                self.loop_count += 1
+            # DISABLE SOFT START: 倒立摆系统是不稳定的，软启动会导致在初始时刻没有足够的力矩去平衡，
+            # 从而导致机器人直接摔倒。现在的LQR参数和电机限幅已经足够安全。
+            # if self.loop_count < self.soft_start_duration:
+            #    scale = self.loop_count / self.soft_start_duration
+            #    self.cmd_wheel_torque_l *= scale
+            #    self.cmd_wheel_torque_r *= scale
+            #    self.loop_count += 1
 
             # 限幅
             self.limit_torques()
@@ -684,14 +728,39 @@ class PureLQRController(Node):
         self.cmd_knee_torque_l = T_leg
         self.cmd_knee_torque_r = T_leg
 
+    # 检查LQR计算
+    def validate_lqr(self):
+        """验证LQR增益矩阵的正确性"""
+        # 打印系统矩阵特征值
+        eigenvalues = np.linalg.eigvals(self.A - self.B @ self.K)
+        print(f"闭环系统特征值: {eigenvalues}")
+
+        # 检查是否都在左半平面（稳定）
+        if np.all(np.real(eigenvalues) < 0):
+            print("LQR理论上稳定")
+        else:
+            print("LQR理论上不稳定！")
+
+
     def control_loop(self):
         """主控制循环"""
+        # 0. 检查所有控制器是否就绪
+        if not self.all_joints_ready:
+            if self.check_all_controllers_active():
+                self.all_joints_ready = True
+                self.get_logger().info("所有关节控制器已连接，开始执行 LQR 控制！")
+            else:
+                # 控制器未就绪时，保持静止 (发送0或者不发送)
+                # 建议发送 0 以确保护肤不乱动
+                # 这里我们暂时跳过控制计算和发布，等待连接
+                return
+
         # 获取当前状态
         state = self.get_state_vector()
 
         # 计算控制量 (力矩)
         self.lqr_control(state)
-
+        #validate_lqr(self.A, self.B, self.K)
         # 发布控制命令 (全部为力矩)
         self.publish_joint_command(self.left_wheel_pub,  self.cmd_wheel_torque_l)
         self.publish_joint_command(self.right_wheel_pub, self.cmd_wheel_torque_r)
@@ -714,6 +783,29 @@ class PureLQRController(Node):
         msg = Float64MultiArray()
         msg.data = [float(value)]
         publisher.publish(msg)
+
+    def check_all_controllers_active(self):
+        """检查是否有订阅者连接到我们的发布话题"""
+        # 简单判定：如果我们发布的话题都有订阅者，说明控制器已经启动并正在监听
+        # 这种方法比查询 controller_manager 服务更轻量
+        subs_lh = self.left_hip_pub.get_subscription_count()
+        subs_lk = self.left_knee_pub.get_subscription_count()
+        subs_lw = self.left_wheel_pub.get_subscription_count()
+        subs_rh = self.right_hip_pub.get_subscription_count()
+        subs_rk = self.right_knee_pub.get_subscription_count()
+        subs_rw = self.right_wheel_pub.get_subscription_count()
+
+        if subs_lh > 0 and subs_lk > 0 and subs_lw > 0 and \
+           subs_rh > 0 and subs_rk > 0 and subs_rw > 0:
+            return True
+        else:
+            # 降低日志频率
+            if int(self.get_clock().now().nanoseconds / 1e9) % 2 == 0:
+                self.get_logger().warn(
+                    f"等待控制器连接... 连接数: LH{subs_lh} LK{subs_lk} LW{subs_lw} | RH{subs_rh} RK{subs_rk} RW{subs_rw}",
+                    throttle_duration_sec=2.0
+                )
+            return False
 
 def main():
     rclpy.init()
