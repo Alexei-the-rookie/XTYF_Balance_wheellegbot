@@ -114,6 +114,9 @@ class PureLQRController(Node):
         self.max_angular_speed = 2.0     # 最大偏航角速度 [rad/s]
         self.max_linear_accel = 1.2      # 线速度加速度上限 [m/s²]
         self.max_angular_accel = 4.0     # 角速度加速度上限 [rad/s²]
+        self.max_linear_jerk = 20.0      # 参考加速度变化率上限 [m/s³]
+        self.ref_speed_kp = 8.0          # 速度参考模型比例增益 [1/s]
+        self.accel_ff_scale = 0.6        # 腿姿/力矩加速度前馈比例
         self.kp_yaw_rate = 3.0           # 偏航角速度 P 增益 [Nm/(rad/s)]
         self.ki_yaw_rate = 4.0           # 偏航角速度 I 增益 [Nm/rad]
         self.max_tw_diff = 6.0           # 差动轮力矩上限 [Nm]
@@ -123,7 +126,8 @@ class PureLQRController(Node):
 
         self.cmd_linear = 0.0            # /cmd_vel 目标线速度 [m/s]
         self.cmd_yaw_rate = 0.0          # /cmd_vel 目标偏航角速度 [rad/s]
-        self.v_ref = 0.0                 # 限幅/斜坡后的参考线速度 [m/s]
+        self.v_ref = 0.0                 # 限幅/平滑后的参考线速度 [m/s]
+        self.a_ref = 0.0                 # 平滑后的参考线加速度 [m/s²]
         self.yaw_rate_ref = 0.0          # 限幅/斜坡后的参考偏航角速度 [rad/s]
         self.dtheta_w_ref = 0.0          # 平均轮角速度参考 [rad/s]
 
@@ -301,11 +305,13 @@ class PureLQRController(Node):
         self.A, self.B, G_ref = self._build_full_linear_model(q_ref)
         # 广义力 Q = [2F, 2Tv, 2Tw, 0]，用前馈抵消常值重力项
         self.u_ff = np.array([0.5 * G_ref[0], 0.5 * G_ref[1], 0.0])
+        self.accel_ref_gains = self._compute_accel_reference_gains()
         # 状态 = [L误差, Ldot, theta误差, dtheta, theta_w, dtheta_w, phi, dphi]
         # 权重取得较温和，保证 100 Hz 控制周期和 1~2 步延迟下仍稳定。
         # 轮子绝对位置权重设为 0：移动控制采用纯速度环，避免加速时位置误差
         # 累积后造成持续的轮速超调；轮子速度误差仍由 Q[5] 控制。
-        self.Q = np.diag([100.0, 10.0, 2.5, 0.25, 0.0, 0.02, 5.0, 0.5])
+        # Q[5]=0.01 兼顾响应与 2 步延迟下约 8 Hz 轮速模态的阻尼。
+        self.Q = np.diag([100.0, 10.0, 2.5, 0.25, 0.0, 0.01, 5.0, 0.5])
         self.R = np.diag([0.01, 10.0, 1.0])
         try:
             P = solve_continuous_are(self.A, self.B, self.Q, self.R)
@@ -399,6 +405,24 @@ class PureLQRController(Node):
                 lo = mid
                 flo = fm
         return 0.5 * (lo + hi)
+
+    def _compute_accel_reference_gains(self, w_phi=10.0):
+        """求解 1 m/s² 加速度对应的准稳态腿姿偏移与前馈输入。
+
+        未知量 z = [dL, dtheta_leg, dphi, dF, dTv, dTw]，令线性化动力学满足
+        [Lddot, theta_ddot, theta_w_ddot, phiddot] = [0, 0, 1/R_w, 0]。
+        用加权最小范数解：w_phi 较大时主要靠虚拟腿摆动/伸缩改变重心来加速，
+        机体俯仰偏移尽量小。
+        """
+        vel_rows = [1, 3, 5, 7]
+        pos_cols = [0, 2, 4, 6]
+        Aq = self.A[np.ix_(vel_rows, pos_cols)]
+        Bq = self.B[vel_rows, :]
+        M = np.hstack([Aq[:, [0, 1, 3]], Bq])
+        target = np.array([0.0, 0.0, 1.0 / self.R_w, 0.0])
+        W = np.diag([1.0, 1.0, w_phi, 1.0, 1.0, 1.0])
+        Winv = np.linalg.inv(W)
+        return Winv @ np.linalg.pinv(M @ Winv) @ target
 
     def _compute_scissor_comp_gain(self):
         """计算差动轮力矩对左右腿剪刀模态的广义力耦合系数。
@@ -540,21 +564,23 @@ class PureLQRController(Node):
         #    self.get_logger().info(f"IMU Parsing -> Pitch: {self.theta_b:.3f}, PitchRate: {self.dtheta_b:.3f}")
 
     def get_state_vector(self):
-        """获取相对平衡点的 8 维 LQR 误差状态"""
+        """获取相对平衡点与当前加速度参考的 8 维 LQR 误差状态"""
         self.update_virtual_leg_states()
         L = 0.5 * (self.L_virtual_l + self.L_virtual_r)
         L_dot = 0.5 * (self.DL_virtual_l + self.DL_virtual_r)
         theta_leg = 0.5 * (self.theta_bl + self.theta_br)
         dtheta_leg = 0.5 * (self.dtheta_bl + self.dtheta_br)
         dtheta_w = 0.5 * (self.dtheta_wl + self.dtheta_wr)
+        a_ff = self.accel_ff_scale * self.a_ref
+        kL, k_theta, k_phi = self.accel_ref_gains[:3]
         return np.array([
-            L - self.L_ref,
+            L - (self.L_ref + kL * a_ff),
             L_dot,
-            theta_leg - self.theta_ref,
+            theta_leg - (self.theta_ref + k_theta * a_ff),
             dtheta_leg,
             0.0,  # 纯速度控制，不反馈轮子绝对位置（Q[4]=0）
             dtheta_w - self.dtheta_w_ref,
-            self.theta_b,
+            self.theta_b - k_phi * a_ff,
             self.dtheta_b
         ])
 
@@ -638,18 +664,31 @@ class PureLQRController(Node):
         ])
 
     def _update_motion_reference(self, dt):
-        """按加速度上限平滑速度目标，并更新平均轮速参考与偏航积分"""
+        """平滑速度目标，并更新加速度前馈、平均轮速参考与偏航积分"""
         def approach(current, target, max_delta):
             delta = target - current
             if abs(delta) <= max_delta:
                 return target
             return current + math.copysign(max_delta, delta)
 
-        self.v_ref = approach(self.v_ref, self.cmd_linear,
-                              self.max_linear_accel * dt)
+        # 线速度参考：二阶参考模型 + 加速度/加加速度限制，避免姿态前馈阶跃
+        a_des = float(np.clip(self.ref_speed_kp * (self.cmd_linear - self.v_ref),
+                              -self.max_linear_accel, self.max_linear_accel))
+        a_delta = float(np.clip(a_des - self.a_ref,
+                                -self.max_linear_jerk * dt,
+                                self.max_linear_jerk * dt))
+        self.a_ref += a_delta
+        v_new = self.v_ref + self.a_ref * dt
+        if ((self.cmd_linear - self.v_ref) * (self.cmd_linear - v_new) <= 0.0
+                and abs(a_des) < 0.05):
+            v_new = self.cmd_linear
+            self.a_ref = 0.0
+        self.v_ref = float(np.clip(v_new, -self.max_linear_speed,
+                                   self.max_linear_speed))
+        self.dtheta_w_ref = self.v_ref / self.R_w
+
         self.yaw_rate_ref = approach(self.yaw_rate_ref, self.cmd_yaw_rate,
                                      self.max_angular_accel * dt)
-        self.dtheta_w_ref = self.v_ref / self.R_w
 
         # 偏航角速度误差积分（限幅抗饱和；接近静止时衰减，避免残留差动力矩）
         yaw_err = self.yaw_rate_ref - self.yaw_vel
@@ -665,9 +704,11 @@ class PureLQRController(Node):
             self.yaw_rate_integral = 0.0
 
     def lqr_control(self, state_error):
-        """LQR 计算 + 虚拟腿力/力矩分配"""
+        """LQR 计算 + 加速度腿姿前馈 + 虚拟腿力/力矩分配"""
         if self.K is not None:
             u = self.u_ff - self.K @ state_error
+            a_ff = self.accel_ff_scale * self.a_ref
+            u = u + self.accel_ref_gains[3:6] * a_ff
             self.debug_u = u
             self._apply_virtual_forces(u[0], u[1], u[2])
         else:
@@ -832,7 +873,7 @@ class PureLQRController(Node):
             self.get_logger().info(
                 f"pitch={math.degrees(self.theta_b):.2f}deg rate={self.dtheta_b:.2f} "
                 f"roll={math.degrees(self.roll):.2f}deg yaw={math.degrees(self.yaw):.2f}deg yawrate={self.yaw_vel:.2f} "
-                f"vref={self.v_ref:.2f} yawref={self.yaw_rate_ref:.2f} Twdiff={self.debug_Tw_diff:.2f} "
+                f"vref={self.v_ref:.2f} aref={self.a_ref:.2f} yawref={self.yaw_rate_ref:.2f} Twdiff={self.debug_Tw_diff:.2f} "
                 f"L={self.L_virtual_l:.3f}/{self.L_virtual_r:.3f} "
                 f"Ld={self.DL_virtual_l:.2f}/{self.DL_virtual_r:.2f} "
                 f"th={self.theta_bl:.3f}/{self.theta_br:.3f} "
